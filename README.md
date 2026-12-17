@@ -109,6 +109,8 @@ Accéder à `http://localhost:3000`.
 | `ALLOWED_ORIGINS` | `http://localhost:3000` | Origines CORS autorisées, séparées par des virgules |
 | `STORAGE_DIR` | `backend/storage/` | Dossier de stockage |
 | `TEMP_DIR` | `backend/temp_uploads/` | Dossier des uploads en cours |
+| `KEEP_ALIVE` | actif sur Render | `false` pour désactiver l'anti-veille |
+| `KEEP_ALIVE_INTERVAL_MINUTES` | `10` | Intervalle du ping de `/health` |
 
 L'expiration (30 min) et l'intervalle de nettoyage (10 min) se règlent dans `backend/src/services/file.service.js`.
 
@@ -140,6 +142,8 @@ L'expiration (30 min) et l'intervalle de nettoyage (10 min) se règlent dans `ba
 3. Dossier racine : `backend` ; build : `npm install` ; démarrage : `npm start`
 4. Définir `ALLOWED_ORIGINS` avec l'URL du frontend (ex. `https://convlocal.vercel.app`)
 5. Le backend écoute sur `process.env.PORT`, fourni par la plateforme
+
+> **Anti-veille :** l'offre gratuite de Render endort le service après 15 min sans trafic. Sur Render, le backend s'appelle lui-même (`/health`) toutes les 10 min via `RENDER_EXTERNAL_URL` pour rester éveillé. Un seul service 24 h/24 consomme ~744 h des 750 h gratuites mensuelles.
 
 > Le stockage est sur disque local : sur une plateforme à disque éphémère, les fichiers partagés peuvent disparaître lors d'un redéploiement.
 

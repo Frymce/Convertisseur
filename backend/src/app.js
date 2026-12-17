@@ -5,6 +5,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import fileRoutes from "./routes/file.routes.js";
 import { initStorage, startCleanupInterval } from "./services/file.service.js";
+import { startKeepAlive } from "./services/keepalive.service.js";
 import { UnsupportedFileTypeError } from "./middlewares/upload.middleware.js";
 
 // Origines autorisées : variable ALLOWED_ORIGINS (séparées par des virgules),
@@ -63,6 +64,7 @@ export const startServer = async (port = process.env.PORT || 5000) => {
   startCleanupInterval();
   return app.listen(port, () => {
     console.log(`Backend démarré sur le port ${port}`);
+    startKeepAlive();
   });
 };
 
