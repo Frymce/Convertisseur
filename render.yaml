@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: convlocal-backend
+    runtime: node
+    rootDir: backend
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      # URL(s) du frontend autorisées, séparées par des virgules
+      # (ex. https://convlocal.vercel.app). Saisie dans le dashboard au déploiement.
+      - key: ALLOWED_ORIGINS
+        sync: false
