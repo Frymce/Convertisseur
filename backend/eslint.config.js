@@ -9,10 +9,10 @@ export default [
   js.configs.recommended,
 
   {
-    files: ["src/**/*.js"],
+    files: ["src/**/*.js", "tests/**/*.js"],
 
     languageOptions: {
-      ecmaVersion: 2022,
+      ecmaVersion: 2024,
       sourceType: "module",
       globals: {
         ...globals.node,

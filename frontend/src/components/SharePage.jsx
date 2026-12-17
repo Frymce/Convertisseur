@@ -1,26 +1,12 @@
 import { useState, useEffect } from 'react';
-import axios from 'axios';
 import logo from '../assets/logo.png';
+import { downloadSharedFile } from '../services/api';
+import { triggerDownload, formatSize, parseContentDisposition } from '../services/download';
 
-const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000';
-
-// ─── Utilitaire de téléchargement fiable (data URL base64) ───────────────────
-const triggerDownload = (blob, fileName) => {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const a = document.createElement('a');
-      a.style.display = 'none';
-      a.href = reader.result;
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      resolve();
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
+const formatRemaining = (expiresAt) => {
+  if (!expiresAt) return null;
+  const minutes = Math.max(0, Math.ceil((expiresAt - Date.now()) / 60000));
+  return minutes <= 1 ? "moins d'une minute" : `${minutes} min`;
 };
 
 export default function SharePage({ fileId }) {
@@ -29,32 +15,23 @@ export default function SharePage({ fileId }) {
   const [fileName, setFileName] = useState('');
   const [fileBlob, setFileBlob] = useState(null);
   const [fileSize, setFileSize] = useState('');
+  const [expiresAt, setExpiresAt] = useState(null);
   const [dlState, setDlState] = useState('idle'); // 'idle' | 'loading' | 'done'
 
   useEffect(() => {
     const fetchFile = async () => {
       try {
-        const response = await axios.get(`${API_BASE_URL}/download/${fileId}`, {
-          responseType: 'blob',
-        });
-
+        const response = await downloadSharedFile(fileId);
         const blob = response.data;
-        // Récupérer le nom du fichier depuis Content-Disposition si dispo
-        const disposition = response.headers['content-disposition'];
-        let name = fileId;
-        if (disposition) {
-          const match = disposition.match(/filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/);
-          if (match) name = match[1].replace(/['"]/g, '');
-        }
-
-        const size =
-          blob.size > 1024 * 1024
-            ? `${(blob.size / 1024 / 1024).toFixed(1)} MB`
-            : `${(blob.size / 1024).toFixed(0)} KB`;
+        // Nom d'origine transmis par le backend (en-tête exposé via CORS)
+        const name =
+          parseContentDisposition(response.headers['content-disposition']) || 'fichier';
+        const expires = Number(response.headers['x-expires-at']) || null;
 
         setFileBlob(blob);
         setFileName(name);
-        setFileSize(size);
+        setFileSize(formatSize(blob.size));
+        setExpiresAt(expires);
         setState('ready');
       } catch (err) {
         if (err.response?.status === 404) {
@@ -117,7 +94,7 @@ export default function SharePage({ fileId }) {
                 </div>
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-[#0b1c30] truncate">{fileName}</p>
-                  <p className="text-xs text-[#464554]">{fileSize} · Disponible pendant 30 min</p>
+                  <p className="text-xs text-[#464554]">{fileSize}{expiresAt ? ` · Expire dans ${formatRemaining(expiresAt)}` : ''}</p>
                 </div>
               </div>
 
@@ -187,7 +164,7 @@ export default function SharePage({ fileId }) {
 
       {/* Footer */}
       <footer className="border-t border-[#e0e0f0] py-5 px-6 text-center text-xs text-[#767586]">
-        <span className="font-semibold text-[#4648d4]">ConvLocal</span> · Conversion locale dans votre navigateur · Le partage par lien utilise un serveur temporaire (30 min) · © 2024
+        <span className="font-semibold text-[#4648d4]">ConvLocal</span> · Conversion locale dans votre navigateur · Le partage par lien utilise un serveur temporaire (30 min) · © {new Date().getFullYear()}
       </footer>
     </div>
   );

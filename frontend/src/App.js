@@ -1,48 +1,24 @@
 import { useState, useCallback, useRef } from 'react';
 import './App.css';
-import { convertImage } from './services/imageConverter';
-import { uploadConvertedFile, getDownloadUrl } from './services/api';
+import { convertImage, decodeHeic, isHeicFile, FORMATS } from './services/imageConverter';
+import { uploadConvertedFile, getDownloadUrl, getUploadErrorMessage } from './services/api';
+import { triggerDownload, formatSize } from './services/download';
 import logo from './assets/logo.png';
 
-const FORMATS = ['jpeg', 'png', 'webp', 'gif', 'bmp'];
-
-const isHeic = (file) => {
-  const ext = file.name.split('.').pop().toLowerCase();
-  return ext === 'heic' || ext === 'heif' || file.type === 'image/heic' || file.type === 'image/heif';
-};
+let nextId = 0;
+const newId = () => `item-${Date.now()}-${nextId++}`;
 
 const buildPreview = async (file) => {
   try {
-    if (isHeic(file)) {
-      const heic2any = (await import('heic2any')).default;
-      const blob = await heic2any({ blob: file, toType: 'image/png' });
-      return URL.createObjectURL(blob);
-    }
-    return URL.createObjectURL(file);
+    const blob = isHeicFile(file) ? await decodeHeic(file) : file;
+    return URL.createObjectURL(blob);
   } catch {
     return null;
   }
 };
 
-// ─── Utilitaire de téléchargement fiable ─────────────────────────────────────
-// Convertit un Blob en data URL base64 puis force le téléchargement.
-// Cette méthode fonctionne même hors d'un geste utilisateur direct.
-const triggerDownload = (blob, fileName) => {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const a = document.createElement('a');
-      a.style.display = 'none';
-      a.href = reader.result; // data:image/...;base64,...
-      a.download = fileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      resolve();
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
+const revokePreviews = (items) => {
+  items.forEach((item) => item.preview && URL.revokeObjectURL(item.preview));
 };
 
 // ─── Carte résultat ──────────────────────────────────────────────────────────
@@ -51,6 +27,8 @@ function ResultCard({ item, onRemove }) {
   // shareState : 'idle' | 'loading' | 'done' | 'error'
   const [shareState, setShareState] = useState('idle');
   const [shareUrl, setShareUrl] = useState(null);
+  const [shareVisible, setShareVisible] = useState(false);
+  const [shareError, setShareError] = useState('');
   const [copied, setCopied] = useState(false);
 
   const handleDownload = async () => {
@@ -63,32 +41,34 @@ function ResultCard({ item, onRemove }) {
 
   const handleShare = async () => {
     if (shareState === 'loading') return;
-    // Si l'URL existe déjà, on retoggle l'affichage
-    if (shareUrl) { setShareUrl(null); return; }
+    // Lien déjà généré : on se contente d'afficher / masquer (pas de nouvel upload)
+    if (shareUrl) { setShareVisible(v => !v); return; }
 
     setShareState('loading');
     try {
       const data = await uploadConvertedFile(item.blob, item.fileName);
-      const url = getDownloadUrl(data.fileId);
-      setShareUrl(url);
+      setShareUrl(getDownloadUrl(data.fileId));
+      setShareVisible(true);
       setShareState('done');
-    } catch {
+    } catch (err) {
+      setShareError(getUploadErrorMessage(err));
       setShareState('error');
-      setTimeout(() => setShareState('idle'), 3000);
+      setTimeout(() => setShareState('idle'), 4000);
     }
   };
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(shareUrl).then(() => {
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    });
+    } catch {
+      // Presse-papiers indisponible (contexte non sécurisé…) : on sélectionne le texte
+      window.prompt('Copiez le lien :', shareUrl);
+    }
   };
 
-  const size =
-    item.blob.size > 1024 * 1024
-      ? `${(item.blob.size / 1024 / 1024).toFixed(1)} MB`
-      : `${(item.blob.size / 1024).toFixed(0)} KB`;
+  const size = formatSize(item.blob.size);
 
   return (
     <div className="group bg-white rounded-2xl border border-[#e0e0f0] shadow-sm hover:shadow-md transition-all duration-300 overflow-hidden flex flex-col">
@@ -149,7 +129,7 @@ function ResultCard({ item, onRemove }) {
         </div>
 
         {/* Lien de partage */}
-        {shareUrl && (
+        {shareUrl && shareVisible && (
           <div className="mt-1 bg-[#f0f4ff] border border-[#c7c4d7] rounded-lg p-2 flex items-center gap-2">
             <span className="text-xs text-[#464554] truncate flex-grow font-mono">{shareUrl}</span>
             <button
@@ -164,7 +144,7 @@ function ResultCard({ item, onRemove }) {
           </div>
         )}
         {shareState === 'error' && (
-          <p className="text-xs text-[#ba1a1a]">Erreur — backend inaccessible</p>
+          <p className="text-xs text-[#ba1a1a]">{shareError}</p>
         )}
       </div>
     </div>
@@ -208,8 +188,11 @@ function QueueRow({ item }) {
               style={{ width: item.status === 'processing' ? `${item.progress || 50}%` : item.status === 'done' || item.status === 'error' ? '100%' : '0%' }}
             />
           </div>
-          <span className={`text-xs flex-shrink-0 ${statusColors[item.status]}`}>{statusLabel[item.status]}</span>
+          <span className={`text-xs flex-shrink-0 ${statusColors[item.status]}`} title={item.error || undefined}>{statusLabel[item.status]}</span>
         </div>
+        {item.status === 'error' && item.error && (
+          <p className="text-xs text-[#ba1a1a] mt-1 truncate" title={item.error}>{item.error}</p>
+        )}
       </div>
       {item.status === 'done' && <span className="material-symbols-outlined text-[#006a61] flex-shrink-0" style={{ fontVariationSettings: "'FILL' 1", fontSize: '18px' }}>check_circle</span>}
       {item.status === 'error' && <span className="material-symbols-outlined text-[#ba1a1a] flex-shrink-0" style={{ fontVariationSettings: "'FILL' 1", fontSize: '18px' }}>error</span>}
@@ -229,9 +212,15 @@ export default function App() {
   const [isConverting, setIsConverting] = useState(false);
   const fileRef = useRef(null);
   const resultsRef = useRef(null);
+  // Incrémenté à chaque conversion / réinitialisation : permet d'abandonner
+  // une boucle de conversion devenue obsolète.
+  const runRef = useRef(0);
+  const queueRef = useRef([]);
 
   const handleFilesSelect = useCallback((files) => {
-    const valid = files.filter(f => f.type.startsWith('image/') || isHeic(f));
+    const valid = files
+      .filter(f => f.type.startsWith('image/') || isHeicFile(f))
+      .map(file => ({ id: newId(), file }));
     if (valid.length) setSelectedFiles(prev => [...prev, ...valid]);
   }, []);
 
@@ -243,18 +232,21 @@ export default function App() {
     handleFilesSelect(Array.from(e.dataTransfer.files));
   };
 
-  const removeSelected = (index) => {
-    setSelectedFiles(prev => prev.filter((_, i) => i !== index));
+  const removeSelected = (id) => {
+    setSelectedFiles(prev => prev.filter(item => item.id !== id));
   };
 
   const handleConvert = async () => {
     if (!selectedFiles.length || isConverting) return;
 
+    const runId = ++runRef.current;
     setIsConverting(true);
+    revokePreviews(queueRef.current);
     setResults([]);
 
     const initialQueue = await Promise.all(
-      selectedFiles.map(async (file) => ({
+      selectedFiles.map(async ({ id, file }) => ({
+        id,
         file,
         preview: await buildPreview(file),
         status: 'queued',
@@ -263,6 +255,11 @@ export default function App() {
       }))
     );
 
+    if (runId !== runRef.current) {
+      revokePreviews(initialQueue);
+      return;
+    }
+    queueRef.current = initialQueue;
     setQueue(initialQueue);
 
     // Scroll vers les résultats
@@ -271,13 +268,16 @@ export default function App() {
     const newResults = [];
 
     for (let i = 0; i < initialQueue.length; i++) {
+      if (runId !== runRef.current) return;
       setQueue(prev => prev.map((item, idx) =>
         idx === i ? { ...item, status: 'processing', progress: 30 } : item
       ));
 
       try {
         const result = await convertImage(initialQueue[i].file, targetFormat);
+        if (runId !== runRef.current) return;
         newResults.push({
+          id: initialQueue[i].id,
           fileName: result.fileName,
           format: result.format,
           blob: result.blob,
@@ -288,6 +288,7 @@ export default function App() {
           idx === i ? { ...item, status: 'done', progress: 100 } : item
         ));
       } catch (err) {
+        if (runId !== runRef.current) return;
         setQueue(prev => prev.map((item, idx) =>
           idx === i ? { ...item, status: 'error', error: err.message } : item
         ));
@@ -298,6 +299,9 @@ export default function App() {
   };
 
   const handleReset = () => {
+    runRef.current++;
+    revokePreviews(queueRef.current);
+    queueRef.current = [];
     setSelectedFiles([]);
     setQueue([]);
     setResults([]);
@@ -312,8 +316,8 @@ export default function App() {
     }
   };
 
-  const handleRemoveResult = (index) => {
-    setResults(prev => prev.filter((_, i) => i !== index));
+  const handleRemoveResult = (id) => {
+    setResults(prev => prev.filter(item => item.id !== id));
   };
 
   const totalFiles = queue.length;
@@ -329,7 +333,7 @@ export default function App() {
           <div className="flex items-center">
             <img src={logo} alt="ConvLocal" className="h-40 w-auto" />
           </div>
-          <span className="text-xs text-[#767586] hidden sm:block">Conversion d'images côté client — aucun upload vers un serveur</span>
+          <span className="text-xs text-[#767586] hidden sm:block">Conversion dans votre navigateur — rien n'est envoyé sans votre accord</span>
         </div>
       </header>
 
@@ -338,7 +342,7 @@ export default function App() {
         <div className="max-w-2xl mx-auto">
           <div className="inline-flex items-center gap-1 px-3 py-1 bg-[#e1e0ff] text-[#07006c] rounded-full mb-4">
             <span className="material-symbols-outlined" style={{ fontVariationSettings: "'FILL' 1", fontSize: '14px' }}>bolt</span>
-            <span className="text-xs font-semibold uppercase tracking-wide">100 % local · aucune donnée envoyée</span>
+            <span className="text-xs font-semibold uppercase tracking-wide">Conversion 100 % locale · partage optionnel</span>
           </div>
           <h1 className="text-4xl font-bold leading-tight mb-3">
             Convertissez vos images<br />
@@ -395,11 +399,11 @@ export default function App() {
 
             {/* Liste des fichiers */}
             <div className="flex flex-wrap gap-2">
-              {selectedFiles.map((f, i) => (
-                <div key={i} className="flex items-center gap-1 bg-[#e5eeff] text-[#0b1c30] text-xs px-2 py-1 rounded-full">
+              {selectedFiles.map(({ id, file: f }) => (
+                <div key={id} className="flex items-center gap-1 bg-[#e5eeff] text-[#0b1c30] text-xs px-2 py-1 rounded-full">
                   <span className="material-symbols-outlined" style={{ fontSize: '12px' }}>image</span>
                   <span className="max-w-[120px] truncate">{f.name}</span>
-                  <button onClick={() => removeSelected(i)} className="ml-1 text-[#767586] hover:text-[#ba1a1a]">
+                  <button onClick={() => removeSelected(id)} className="ml-1 text-[#767586] hover:text-[#ba1a1a]">
                     <span className="material-symbols-outlined" style={{ fontSize: '12px' }}>close</span>
                   </button>
                 </div>
@@ -464,7 +468,7 @@ export default function App() {
 
               {/* Détail par fichier */}
               <div className="mt-4 divide-y divide-[#f0f0f8]">
-                {queue.map((item, i) => <QueueRow key={i} item={item} />)}
+                {queue.map(item => <QueueRow key={item.id} item={item} />)}
               </div>
             </div>
 
@@ -493,8 +497,8 @@ export default function App() {
                   </div>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
-                  {results.map((item, i) => (
-                    <ResultCard key={i} item={item} onRemove={() => handleRemoveResult(i)} />
+                  {results.map(item => (
+                    <ResultCard key={item.id} item={item} onRemove={() => handleRemoveResult(item.id)} />
                   ))}
                 </div>
               </div>
@@ -507,7 +511,7 @@ export default function App() {
       <footer className="border-t border-[#e0e0f0] py-1 px-6 text-center text-xs text-[#767586]">
         <div className="flex items-center justify-center gap-2">
           <img src={logo} alt="ConvLocal" className="h-20 w-auto" />
-          <span>· Conversion locale dans votre navigateur · Le partage par lien utilise un serveur temporaire (30 min) · © 2024</span>
+          <span>· Conversion locale dans votre navigateur · Le partage par lien utilise un serveur temporaire (30 min) · © {new Date().getFullYear()}</span>
         </div>
       </footer>
     </div>

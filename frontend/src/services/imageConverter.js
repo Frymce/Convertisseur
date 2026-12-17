@@ -1,32 +1,15 @@
-// Formats nativement supportés par canvas.toBlob dans tous les navigateurs modernes.
-// GIF et BMP ne sont pas supportés par canvas.toBlob de manière universelle :
-//   - image/gif  : non supporté (aucun navigateur ne l'encode via Canvas)
-//   - image/bmp  : non supporté sur Firefox et Safari
-// Pour ces deux formats, on produit un PNG et on ajuste l'extension du fichier.
-const FORMATS = ['jpeg', 'png', 'webp', 'gif', 'bmp'];
+import { encodeBMP, encodeGIF } from './encoders';
 
-// Résout le vrai MIME type utilisable par canvas.toBlob pour chaque format demandé,
-// ainsi que l'extension réelle du fichier de sortie.
-const resolveFormat = (targetFormat) => {
-  switch (targetFormat.toLowerCase()) {
-    case 'jpeg':
-      return { mimeType: 'image/jpeg', ext: 'jpeg' };
-    case 'png':
-      return { mimeType: 'image/png', ext: 'png' };
-    case 'webp':
-      return { mimeType: 'image/webp', ext: 'webp' };
-    case 'gif':
-      // Canvas ne peut pas encoder GIF — on produit un PNG lisible par tous les navigateurs.
-      return { mimeType: 'image/png', ext: 'png' };
-    case 'bmp':
-      // image/bmp n'est pas supporté sur Firefox/Safari — fallback PNG.
-      return { mimeType: 'image/png', ext: 'png' };
-    default:
-      return { mimeType: 'image/png', ext: 'png' };
-  }
-};
+export const FORMATS = ['jpeg', 'png', 'webp', 'gif', 'bmp'];
 
-const isHeicFile = (file) => {
+// Qualité des formats avec perte : 1.0 produit des fichiers inutilement lourds.
+const LOSSY_QUALITY = 0.92;
+
+// Formats sans canal alpha : la transparence est aplatie sur fond blanc
+// (sinon canvas.toBlob en JPEG la rend en noir).
+const OPAQUE_FORMATS = new Set(['jpeg', 'bmp']);
+
+export const isHeicFile = (file) => {
   const ext = file.name.split('.').pop().toLowerCase();
   return (
     ext === 'heic' ||
@@ -36,80 +19,96 @@ const isHeicFile = (file) => {
   );
 };
 
-const convertHeicToImageData = async (file) => {
+export const decodeHeic = async (file) => {
   try {
     const heic2any = (await import('heic2any')).default;
-    const blob = await heic2any({ blob: file, toType: 'image/png' });
-    return blob;
-  } catch (err) {
-    throw new Error('Failed to decode HEIC file');
+    const result = await heic2any({ blob: file, toType: 'image/png' });
+    return Array.isArray(result) ? result[0] : result;
+  } catch {
+    throw new Error('Impossible de décoder le fichier HEIC');
   }
 };
 
-const processImageData = (img, targetFormat, baseName) => {
-  return new Promise((resolve, reject) => {
-    try {
-      const canvas = document.createElement('canvas');
-      canvas.width = img.width;
-      canvas.height = img.height;
-
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0);
-
-      const { mimeType, ext } = resolveFormat(targetFormat);
-      const outputFileName = `${baseName}.${ext}`;
-
-      canvas.toBlob(
-        (blob) => {
-          if (!blob) {
-            reject(new Error(`Conversion failed for format: ${targetFormat}`));
-            return;
-          }
-          resolve({ blob, format: ext, fileName: outputFileName });
-        },
-        mimeType,
-        1.0,
-      );
-    } catch (err) {
-      reject(err);
-    }
+const loadImage = (blob) =>
+  new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Impossible de lire l'image"));
+    };
+    img.src = url;
   });
+
+const canvasToBlob = (canvas, mimeType, quality) =>
+  new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (blob) => {
+        // Certains navigateurs renvoient silencieusement du PNG pour un type
+        // non supporté : on le détecte pour ne pas mentir sur le format.
+        if (!blob || blob.type !== mimeType) {
+          reject(new Error(`Format ${mimeType} non supporté par ce navigateur`));
+        } else {
+          resolve(blob);
+        }
+      },
+      mimeType,
+      quality,
+    );
+  });
+
+const encodeCanvas = async (canvas, format) => {
+  switch (format) {
+    case 'jpeg':
+      return canvasToBlob(canvas, 'image/jpeg', LOSSY_QUALITY);
+    case 'webp':
+      return canvasToBlob(canvas, 'image/webp', LOSSY_QUALITY);
+    case 'png':
+      return canvasToBlob(canvas, 'image/png');
+    case 'gif':
+    case 'bmp': {
+      const ctx = canvas.getContext('2d');
+      const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      return format === 'gif'
+        ? encodeGIF(data, canvas.width, canvas.height)
+        : encodeBMP(data, canvas.width, canvas.height);
+    }
+    default:
+      throw new Error(`Format non supporté : ${format}`);
+  }
 };
 
-export const convertImage = (file, targetFormat) => {
-  return new Promise(async (resolve, reject) => {
-    if (!FORMATS.includes(targetFormat.toLowerCase())) {
-      reject(new Error(`Format not supported: ${targetFormat}`));
-      return;
-    }
+export const convertImage = async (file, targetFormat) => {
+  const format = targetFormat.toLowerCase();
+  if (!FORMATS.includes(format)) {
+    throw new Error(`Format non supporté : ${targetFormat}`);
+  }
 
-    // Nom de base sans extension (gère les fichiers avec plusieurs points dans le nom)
-    const baseName = file.name.replace(/\.[^.]+$/, '');
+  // Nom de base sans extension (gère les noms contenant plusieurs points)
+  const baseName = file.name.replace(/\.[^.]+$/, '') || 'image';
+  const source = isHeicFile(file) ? await decodeHeic(file) : file;
+  const img = await loadImage(source);
 
-    try {
-      let imageBlob;
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth || img.width;
+  canvas.height = img.naturalHeight || img.height;
+  if (!canvas.width || !canvas.height) {
+    throw new Error('Image vide ou dimensions inconnues');
+  }
 
-      if (isHeicFile(file)) {
-        imageBlob = await convertHeicToImageData(file);
-      } else {
-        imageBlob = file;
-      }
+  const ctx = canvas.getContext('2d');
+  if (OPAQUE_FORMATS.has(format)) {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  ctx.drawImage(img, 0, 0);
 
-      const reader = new FileReader();
+  const blob = await encodeCanvas(canvas, format);
+  const ext = format === 'jpeg' ? 'jpg' : format;
 
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          processImageData(img, targetFormat, baseName).then(resolve).catch(reject);
-        };
-        img.onerror = () => reject(new Error('Failed to load image'));
-        img.src = e.target.result;
-      };
-
-      reader.onerror = () => reject(new Error('Failed to read file'));
-      reader.readAsDataURL(imageBlob);
-    } catch (err) {
-      reject(err);
-    }
-  });
+  return { blob, format, fileName: `${baseName}.${ext}` };
 };

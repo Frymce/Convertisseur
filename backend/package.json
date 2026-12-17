@@ -6,8 +6,8 @@
   "scripts": {
     "start": "node src/app.js",
     "dev": "node --watch src/app.js",
-    "test": "jest --passWithNoTests",
-    "lint": "eslint src"
+    "test": "node --test tests/",
+    "lint": "eslint src tests"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -19,7 +19,9 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.8.0",
-    "globals": "^17.8.0",
-    "jest": "^30.4.2"
+    "globals": "^17.8.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
